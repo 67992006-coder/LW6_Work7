@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Avatar Dance Workout</title>
+<style>
+body{margin:0;background:#1b1340;color:#fff;font-family:Arial,sans-serif;text-align:center;padding:12px}
+canvas,video{max-width:100%;border-radius:16px}
+video{width:200px;transform:scaleX(-1)}
+button,select{font-size:18px;padding:10px 18px;margin:4px;border-radius:10px;border:0}
+#hud{font-size:22px;margin:8px}
+</style></head><body>
+<h1>Avatar Dance Workout</h1>
+<select id="dur"><option value="30">30 s</option><option value="60" selected>60 s</option><option value="120">120 s</option></select>
+<button id="start" disabled>Loading…</button>
+<label><input type="checkbox" id="rec" checked> Record clip</label>
+<div id="hud">Time 0 · Score 0 · Motion 0%</div>
+<canvas id="c" width="640" height="480"></canvas><br>
+<video id="v" playsinline muted></video><br>
+<a id="dl" style="color:#ffd54a" hidden>Download video clip</a>
+<script type="module">
+import {PoseLandmarker,FilesetResolver} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+const $=id=>document.getElementById(id), v=$("v"), c=$("c"), g=c.getContext("2d");
+let model, running=false, end=0, score=0, prev=null, motion=0, move=0, moveAt=0, done=false, recorder, audio, beat;
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const MOVES=[
+ ["Both hands up!", p=>p[15].y<p[0].y && p[16].y<p[0].y],
+ ["T pose!", p=>Math.abs(p[15].y-p[11].y)<.12 && Math.abs(p[16].y-p[12].y)<.12 && dist(p[15],p[16])>dist(p[11],p[12])*2.2],
+ ["One hand up!", p=>(p[15].y<p[0].y)!==(p[16].y<p[0].y)],
+ ["Clap!", p=>dist(p[15],p[16])<dist(p[11],p[12])*.5],
+ ["Squat!", p=>p[25].visibility>.5 && p[25].y-p[23].y<(p[23].y-p[11].y)*.6]
+];
+
+function line(a,b,color,w){g.strokeStyle=color;g.lineWidth=w;g.lineCap="round";g.beginPath();g.moveTo(a.x,a.y);g.lineTo(b.x,b.y);g.stroke();}
+function dot(p,r,color){g.fillStyle=color;g.beginPath();g.arc(p.x,p.y,r,0,7);g.fill();}
+
+function avatar(lm){
+  const p=lm.map(q=>({x:(1-q.x)*c.width,y:q.y*c.height}));
+  const s=Math.max(30,dist(p[11],p[12]));
+  const mid=(a,b)=>({x:(p[a].x+p[b].x)/2,y:(p[a].y+p[b].y)/2});
+  [[23,25],[25,27],[24,26],[26,28]].forEach(([a,b])=>line(p[a],p[b],"#3b6cff",s*.28));
+  line(mid(11,12),mid(23,24),"#ff5fa2",s*.75);
+  [[11,13],[12,14]].forEach(([a,b])=>line(p[a],p[b],"#ff5fa2",s*.26));
+  [[13,15],[14,16]].forEach(([a,b])=>line(p[a],p[b],"#ffd2a6",s*.2));
+  [15,16].forEach(i=>dot(p[i],s*.15,"#ffd2a6"));
+  [27,28].forEach(i=>dot(p[i],s*.17,"#fff"));
+  const h=p[0], r=s*.48;
+  dot({x:h.x,y:h.y-r*.15},r*1.15,"#4a2a18");
+  dot({x:h.x,y:h.y+r*.1},r,"#ffd2a6");
+  [-1,1].forEach(k=>{
+    dot({x:h.x+k*r*.38,y:h.y},r*.17,"#222");
+    dot({x:h.x+k*r*.6,y:h.y+r*.35},r*.15,"#ff9bb0");
+  });
+  g.strokeStyle="#b0303a";g.lineWidth=r*.1;g.beginPath();g.arc(h.x,h.y+r*.35,r*.3,.3,2.8);g.stroke();
+}
+
+function text(t,y,size){g.font=`bold ${size}px Arial`;g.textAlign="center";g.fillStyle="#fff";g.fillText(t,c.width/2,y);}
+
+function loop(){
+  if(!running)return;
+  const now=performance.now(), left=Math.max(0,Math.ceil((end-now)/1000));
+  const lm=model.detectForVideo(v,now).landmarks[0];
+  g.fillStyle=`hsl(${Math.floor(now/500)*47%360},55%,22%)`;g.fillRect(0,0,c.width,c.height);
+  if(lm){
+    if(prev){
+      const d=[11,12,13,14,15,16,23,24,25,26].reduce((t,i)=>t+dist(lm[i],prev[i]),0)/10;
+      motion=motion*.8+Math.min(100,d*3000)*.2;
+    }
+    prev=lm;
+    avatar(lm);
+    if(!done && MOVES[move][1](lm)){done=true;score+=10;}
+  } else { motion=0; prev=null; text("Step back so the camera can see you",c.height/2,22); }
+  if(now-moveAt>4000){move=(move+1)%MOVES.length;moveAt=now;done=false;}
+  text(done?"Great! +10":MOVES[move][0],40,32);
+  $("hud").textContent=`Time ${left} · Score ${score} · Motion ${Math.round(motion)}%`;
+  if(left===0)return stop();
+  requestAnimationFrame(loop);
+}
+
+function tick(){
+  const o=audio.createOscillator(), a=audio.createGain();
+  o.frequency.value=110;a.gain.setValueAtTime(.4,audio.currentTime);
+  a.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.15);
+  o.connect(a).connect(audio.destination);o.start();o.stop(audio.currentTime+.16);
+}
+
+function stop(){
+  running=false;clearInterval(beat);
+  if(recorder?.state==="recording")recorder.stop();
+  text(`Finished! Score ${score}`,c.height/2,40);
+  $("start").disabled=false;
+}
+
+$("start").onclick=async()=>{
+  try{
+    if(!v.srcObject){v.srcObject=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});}
+    await v.play();
+  }catch(e){alert("Cannot open camera: "+e.message);return;}
+  c.width=v.videoWidth;c.height=v.videoHeight;
+  $("start").disabled=true;$("dl").hidden=true;
+  score=0;prev=null;move=0;done=false;running=true;
+  moveAt=performance.now();end=moveAt+$("dur").value*1000;
+  audio??=new AudioContext();beat=setInterval(tick,500);
+  recorder=null;
+  if($("rec").checked && window.MediaRecorder){
+    const parts=[];recorder=new MediaRecorder(c.captureStream(30));
+    recorder.ondataavailable=e=>parts.push(e.data);
+    recorder.onstop=()=>{
+      const blob=new Blob(parts,{type:recorder.mimeType});
+      $("dl").href=URL.createObjectURL(blob);
+      $("dl").download="avatar_dance."+(blob.type.includes("mp4")?"mp4":"webm");
+      $("dl").hidden=false;
+    };
+    recorder.start();
+  }
+  loop();
+};
+
+try{
+  const files=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+  model=await PoseLandmarker.createFromOptions(files,{runningMode:"VIDEO",baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task"}});
+  $("start").textContent="Start";$("start").disabled=false;
+}catch(e){$("hud").textContent="Model failed to load: "+e.message;}
+</script></body></html>
